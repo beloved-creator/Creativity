@@ -10,16 +10,16 @@
  * 같은 방문 중에는 페이지를 오가도 컬렉션마다 한 번만 조회합니다.
  * (실시간 리스너 onSnapshot 은 쓰지 않습니다.)
  */
-import { collection, deleteDoc, doc, getDoc, getDocs, setDoc, writeBatch } from 'firebase/firestore/lite'
+import { collection, deleteDoc, doc, getDoc, getDocs, query, setDoc, where, writeBatch } from 'firebase/firestore/lite'
 import { news as localNews } from '../data/news'
 import { posts as localPosts } from '../data/posts'
 import { profile as localProfile } from '../data/profile'
 import { projects as localProjects } from '../data/projects'
 import { publications as localPublications } from '../data/publications'
 import { getDb, isFirebaseConfigured } from '../lib/firebase'
-import type { NewsItem, Post, Profile, Project, Publication } from '../types'
+import type { AssistantOutput, Member, NewsItem, Post, Profile, Project, Publication } from '../types'
 
-type CollectionName = 'publications' | 'projects' | 'news' | 'posts'
+type CollectionName = 'publications' | 'projects' | 'news' | 'posts' | 'members' | 'assistantOutputs'
 const PROFILE_PATH = ['profile', 'main'] as const
 
 /** true 이면 Firestore, false 이면 src/data 를 사용 중 */
@@ -66,19 +66,27 @@ function requireFirestore() {
   if (!isUsingFirestore) throw new Error('Firebase가 연결되어 있지 않아 저장할 수 없습니다.')
 }
 
+function clearAssistantCache() {
+  for (const key of cache.keys()) {
+    if (key.startsWith('assistantOutputs:')) cache.delete(key)
+  }
+}
+
 async function saveToCollection<T extends { id: string }>(name: CollectionName, item: T): Promise<string> {
   requireFirestore()
   const db = getDb()
   const ref = item.id ? doc(db, name, item.id) : doc(collection(db, name)) // 새 항목이면 ID 자동 생성
   await setDoc(ref, withoutId(item))
-  cache.delete(name)
+  if (name === 'assistantOutputs') clearAssistantCache()
+  else cache.delete(name)
   return ref.id
 }
 
 async function deleteFromCollection(name: CollectionName, id: string): Promise<void> {
   requireFirestore()
   await deleteDoc(doc(getDb(), name, id))
-  cache.delete(name)
+  if (name === 'assistantOutputs') clearAssistantCache()
+  else cache.delete(name)
 }
 
 // ───────────── 읽기 (공개 화면용) ─────────────
@@ -161,6 +169,87 @@ export const deleteNews = (id: string) => deleteFromCollection('news', id)
 
 export const savePost = (item: Post) => saveToCollection('posts', item)
 export const deletePost = (id: string) => deleteFromCollection('posts', id)
+
+// ───────────── 일반 회원 관리 (members 컬렉션) ─────────────
+
+/** 로그인한 사용자가 등록된 일반 회원인지 확인합니다 (본인 문서 1건만 조회). */
+export async function checkMemberAccess(email: string): Promise<boolean> {
+  if (!isUsingFirestore) return false
+  const normalized = email.trim().toLowerCase()
+  if (!normalized) return false
+  const snapshot = await getDoc(doc(getDb(), 'members', normalized))
+  return snapshot.exists()
+}
+
+/** 관리자용: 등록된 일반 회원 목록 */
+export function getMembers(): Promise<Member[]> {
+  return cached('members', async () => {
+    if (!isUsingFirestore) return []
+    const items = await readCollection<Member>('members')
+    return [...items].sort((a, b) => b.addedAt.localeCompare(a.addedAt))
+  })
+}
+
+/** 관리자용: 일반 회원 추가/수정 (문서 ID = 소문자 이메일) */
+export function saveMember(member: Omit<Member, 'id'>): Promise<string> {
+  const emailLower = member.email.trim().toLowerCase()
+  if (!emailLower) throw new Error('회원 이메일을 입력해 주세요.')
+  return saveToCollection('members', {
+    ...member,
+    id: emailLower,
+    email: emailLower,
+  })
+}
+
+export const deleteMember = (emailId: string) => deleteFromCollection('members', emailId.trim().toLowerCase())
+
+// ───────────── 조교 조언 Output (assistantOutputs 컬렉션) ─────────────
+
+/**
+ * 저장된 조교 조언 Output 목록을 불러옵니다.
+ * - 관리자: 전체 Output 조회
+ * - 일반 회원: 본인이 작성한 Output만 필터링 조회 (Firestore 규칙과 일치)
+ */
+export function getAssistantOutputs(options: { isAdmin: boolean; uid: string }): Promise<AssistantOutput[]> {
+  const cacheKey = options.isAdmin ? 'assistantOutputs:admin' : `assistantOutputs:${options.uid}`
+  return cached(cacheKey, async () => {
+    if (!isUsingFirestore) return []
+    const items = options.isAdmin
+      ? await readCollection<AssistantOutput>('assistantOutputs')
+      : (
+          await getDocs(query(collection(getDb(), 'assistantOutputs'), where('ownerUid', '==', options.uid)))
+        ).docs.map((d) => ({ ...d.data(), id: d.id }) as AssistantOutput)
+    return [...items].sort((a, b) => b.createdAt.localeCompare(a.createdAt))
+  })
+}
+
+export function saveAssistantOutput(item: Omit<AssistantOutput, 'id'> & { id?: string }): Promise<string> {
+  return saveToCollection('assistantOutputs', { ...item, id: item.id ?? '' } as AssistantOutput)
+}
+
+export const deleteAssistantOutput = (id: string) => deleteFromCollection('assistantOutputs', id)
+
+/**
+ * 기존 브라우저 로컬 저장소(localStorage)의 조교 조언 데이터를 Firestore로 일괄 이전합니다.
+ */
+export async function migrateAssistantOutputs(items: Array<Omit<AssistantOutput, 'id'>>): Promise<number> {
+  requireFirestore()
+  if (items.length === 0) return 0
+  const db = getDb()
+  const chunkSize = 400
+  let count = 0
+  for (let i = 0; i < items.length; i += chunkSize) {
+    const batch = writeBatch(db)
+    for (const item of items.slice(i, i + chunkSize)) {
+      const ref = doc(collection(db, 'assistantOutputs'))
+      batch.set(ref, item)
+      count++
+    }
+    await batch.commit()
+  }
+  clearAssistantCache()
+  return count
+}
 
 /**
  * src/data/ 의 내용을 Firestore로 한 번에 옮깁니다 (처음 1회용, 게시판 샘플 글 포함).

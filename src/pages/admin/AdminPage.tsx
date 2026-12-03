@@ -1,7 +1,9 @@
 /**
- * 관리자 페이지 (/admin)
- * - Google 로그인 후 VITE_ADMIN_EMAIL 계정만 편집 화면이 보입니다.
- * - 실제 쓰기 권한은 Firestore 보안 규칙(firestore.rules)이 막습니다.
+ * 멤버 · 관리자 페이지 (/admin)
+ * - Google 로그인 후 역할(관리자 / 등록된 일반 회원)에 따라 접근 권한을 구분합니다.
+ * - 관리자(VITE_ADMIN_EMAIL): 사이트 콘텐츠 관리 + 회원 관리 + 서버 Gemini 연결 테스트 + 전체 조교 조언 조회
+ * - 일반 회원(Firestore members/{email} 등록): 조교 조언 요청 및 본인 Output 저장·조회·로컬 이전만 가능
+ * - 실제 읽기/쓰기 권한은 Firestore 보안 규칙(firestore.rules)과 Netlify Functions 토큰 검증이 강제합니다.
  * - 이 페이지 코드는 /admin 에 들어올 때만 내려받습니다 (일반 방문자 속도에 영향 없음).
  */
 import { useEffect, useState } from 'react'
@@ -11,7 +13,15 @@ import LoadingState from '../../components/LoadingState'
 import PageHeader from '../../components/PageHeader'
 import { useAsyncData } from '../../hooks/useAsyncData'
 import { usePageMeta } from '../../hooks/usePageMeta'
-import { adminEmail, isAdmin, signInWithGoogle, signOutUser, watchAuth, type User } from '../../lib/auth'
+import {
+  adminEmail,
+  resolveUserRole,
+  signInWithGoogle,
+  signOutUser,
+  watchAuth,
+  type User,
+  type UserRole,
+} from '../../lib/auth'
 import { getFirebaseConfigProblem } from '../../lib/firebase'
 import {
   DataNotReadyError,
@@ -34,16 +44,20 @@ import {
 } from '../../services/dataService'
 import type { NewsItem, Post, Profile, Project, Publication } from '../../types'
 import { formatDate, formatPeriod, projectStatusLabel } from '../../utils/format'
+import AssistantTab from './AssistantTab'
 import CollectionEditor from './CollectionEditor'
 import EntityForm from './EntityForm'
 import GeminiSettings from './GeminiSettings'
+import MembersTab from './MembersTab'
 import { newsFields, postFields, profileFields, projectFields, publicationFields, publicationTypeOptions, toFormValues } from './fields'
 
 const loadNews = () => getNews()
 
 const typeLabel = (t: Publication['type']) => publicationTypeOptions.find((o) => o.value === t)?.label ?? t
 
-const tabs = [
+const adminTabs = [
+  { key: 'assistant', label: '조교 조언' },
+  { key: 'members', label: '회원 관리' },
   { key: 'publications', label: '연구 업적' },
   { key: 'projects', label: '프로젝트' },
   { key: 'news', label: '소식' },
@@ -51,7 +65,7 @@ const tabs = [
   { key: 'profile', label: '프로필' },
   { key: 'import', label: '데이터 가져오기' },
 ] as const
-type TabKey = (typeof tabs)[number]['key']
+type TabKey = (typeof adminTabs)[number]['key']
 
 const buttonClass = 'rounded-full px-5 py-2.5 font-bold'
 
@@ -201,23 +215,44 @@ function ImportTab() {
   )
 }
 
-// ───────────── 로그인 확인 ─────────────
+// ───────────── 역할별 대시보드 ─────────────
 
-function Dashboard({ user }: { user: User }) {
-  const [tab, setTab] = useState<TabKey>('publications')
+function UserStatusBar({ user, role }: { user: User; role: Exclude<UserRole, 'guest'> }) {
+  const isAdminRole = role === 'admin'
+  return (
+    <div className="mb-6 flex flex-col gap-3 rounded-2xl bg-white p-4 ring-1 ring-slate-200 sm:flex-row sm:items-center sm:justify-between">
+      <div className="flex flex-wrap items-center gap-2 text-sm text-slate-600">
+        <strong className="text-slate-900">{user.email}</strong>
+        <span
+          className={`rounded-full px-2.5 py-0.5 text-xs font-bold ${
+            isAdminRole
+              ? 'bg-accent-50 text-accent-700 ring-1 ring-accent-200'
+              : 'bg-brand-50 text-brand-700 ring-1 ring-brand-200'
+          }`}
+        >
+          {isAdminRole ? '관리자' : '일반 회원'}
+        </span>
+        <span>로 로그인됨</span>
+      </div>
+      <button
+        type="button"
+        onClick={() => signOutUser()}
+        className="self-start text-sm font-semibold text-accent-700 underline sm:self-auto"
+      >
+        로그아웃
+      </button>
+    </div>
+  )
+}
+
+function AdminDashboard({ user }: { user: User }) {
+  const [tab, setTab] = useState<TabKey>('assistant')
   return (
     <>
-      <div className="mb-6 flex flex-col gap-3 rounded-2xl bg-white p-4 ring-1 ring-slate-200 sm:flex-row sm:items-center sm:justify-between">
-        <p className="text-sm text-slate-600">
-          <strong className="text-slate-900">{user.email}</strong> 로 로그인됨
-        </p>
-        <button type="button" onClick={() => signOutUser()} className="self-start text-sm font-semibold text-accent-700 underline sm:self-auto">
-          로그아웃
-        </button>
-      </div>
+      <UserStatusBar user={user} role="admin" />
       <GeminiSettings />
       <nav aria-label="관리 메뉴" className="-mx-4 mb-6 flex gap-2 overflow-x-auto px-4 pb-1 sm:mx-0 sm:flex-wrap sm:px-0">
-        {tabs.map((t) => (
+        {adminTabs.map((t) => (
           <button
             key={t.key}
             type="button"
@@ -231,6 +266,8 @@ function Dashboard({ user }: { user: User }) {
           </button>
         ))}
       </nav>
+      {tab === 'assistant' && <AssistantTab user={user} isAdmin />}
+      {tab === 'members' && <MembersTab />}
       {tab === 'publications' && <PublicationsTab />}
       {tab === 'projects' && <ProjectsTab />}
       {tab === 'news' && <NewsTab />}
@@ -241,12 +278,41 @@ function Dashboard({ user }: { user: User }) {
   )
 }
 
+function MemberDashboard({ user }: { user: User }) {
+  return (
+    <>
+      <UserStatusBar user={user} role="member" />
+      <div className="mb-6 rounded-2xl bg-brand-50 p-4 text-sm text-brand-900 ring-1 ring-brand-200">
+        일반 회원 계정으로 로그인했습니다. 서버에 연결된 조교 AI 조언 기능을 이용하고, 본인이 작성한 조언 기록(Output)을
+        Firestore에 안전하게 저장·관리할 수 있습니다. (사이트 콘텐츠 및 회원 목록 편집은 관리자 전용입니다.)
+      </div>
+      <AssistantTab user={user} isAdmin={false} />
+    </>
+  )
+}
+
+// ───────────── 로그인 확인 ─────────────
+
 function AdminGate() {
   // undefined: 로그인 상태 확인 중 / null: 로그아웃
   const [user, setUser] = useState<User | null | undefined>(undefined)
+  const [roleEntry, setRoleEntry] = useState<{ uid: string; role: UserRole } | null>(null)
   const [error, setError] = useState('')
 
   useEffect(() => watchAuth(setUser), [])
+
+  useEffect(() => {
+    if (!user) return
+    let active = true
+    resolveUserRole(user).then((resolved) => {
+      if (active) setRoleEntry({ uid: user.uid, role: resolved })
+    })
+    return () => {
+      active = false
+    }
+  }, [user])
+
+  const role = user && roleEntry?.uid === user.uid ? roleEntry.role : undefined
 
   const configProblem = getFirebaseConfigProblem()
   if (configProblem) {
@@ -263,7 +329,7 @@ function AdminGate() {
   if (!user) {
     return (
       <div className="rounded-2xl bg-white p-8 text-center shadow-md ring-1 ring-slate-200">
-        <p className="text-slate-700">관리자 Google 계정으로 로그인해 주세요.</p>
+        <p className="text-slate-700">관리자 또는 등록된 일반 회원 Google 계정으로 로그인해 주세요.</p>
         <button
           type="button"
           onClick={() => {
@@ -277,8 +343,8 @@ function AdminGate() {
                   : code.startsWith('auth/api-key-not-valid') || code === 'auth/invalid-api-key'
                     ? 'Firebase API 키가 올바르지 않습니다. Netlify 환경 변수 VITE_FIREBASE_API_KEY 를 확인해 주세요.'
                     : code === 'auth/unauthorized-domain'
-                    ? '이 사이트 주소가 Firebase 승인된 도메인에 없습니다. Firebase 콘솔 → Authentication → 설정에서 추가해 주세요.'
-                    : `로그인하지 못했습니다 (${code || String(err)})`,
+                      ? '이 사이트 주소가 Firebase 승인된 도메인에 없습니다. Firebase 콘솔 → Authentication → 설정에서 추가해 주세요.'
+                      : `로그인하지 못했습니다 (${code || String(err)})`,
               )
             })
           }}
@@ -295,12 +361,14 @@ function AdminGate() {
     )
   }
 
-  if (!isAdmin(user)) {
+  if (role === undefined) return <LoadingState label="접근 권한 확인 중…" />
+
+  if (role === 'guest') {
     return (
       <div role="alert" className="rounded-2xl bg-white p-8 text-center shadow-md ring-1 ring-red-200">
-        <p className="font-semibold text-red-800">관리자 권한이 없는 계정입니다.</p>
+        <p className="font-semibold text-red-800">접근 권한이 등록되지 않은 계정입니다.</p>
         <p className="mt-2 text-sm text-slate-600">
-          {user.email} 로 로그인했습니다.
+          {user.email} 로 로그인했습니다. 관리자가 회원 명단에 등록한 계정만 이용할 수 있습니다.
           {!adminEmail && ' (VITE_ADMIN_EMAIL 환경 변수가 비어 있습니다.)'}
         </p>
         <button type="button" onClick={() => signOutUser()} className={`${buttonClass} mt-5 bg-white text-slate-700 ring-1 ring-slate-300`}>
@@ -310,11 +378,11 @@ function AdminGate() {
     )
   }
 
-  return <Dashboard user={user} />
+  return role === 'admin' ? <AdminDashboard user={user} /> : <MemberDashboard user={user} />
 }
 
 export default function AdminPage() {
-  usePageMeta('관리자')
+  usePageMeta('멤버 · 관리자')
 
   // 검색엔진에 관리자 페이지가 노출되지 않도록
   useEffect(() => {
@@ -327,7 +395,10 @@ export default function AdminPage() {
 
   return (
     <>
-      <PageHeader title="관리자" description="연구 업적·프로젝트·소식·프로필을 추가하고 수정합니다." />
+      <PageHeader
+        title="멤버 · 관리자"
+        description="조교 조언 기록을 Firestore에 저장하고, 관리자는 연구 업적·프로젝트·회원 권한을 관리합니다."
+      />
       {isUsingFirestore ? (
         <AdminGate />
       ) : (

@@ -1,3 +1,5 @@
+export type { AssistantOutput } from './assistant'
+export type { Member } from './member'
 export type { NewsItem } from './news'
 export type { Post } from './post'
 export type { ExternalLink, Profile } from './profile'

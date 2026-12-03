@@ -1,11 +1,6 @@
-import { useId, useState, type FormEvent } from 'react'
-import {
-  clearGeminiApiKey,
-  GEMINI_MODELS,
-  getGeminiApiKey,
-  saveGeminiApiKey,
-  testGeminiConnection,
-} from '../../lib/gemini'
+import { useState } from 'react'
+import { GEMINI_FUNCTION_PATH, GEMINI_MODELS, testGeminiServerConnection } from '../../lib/gemini'
+import { removeLegacyLocalApiKey, scanLocalStorageData } from '../../lib/localMigration'
 
 type StatusState = {
   tone: 'success' | 'error' | 'info'
@@ -20,58 +15,34 @@ const statusToneClass = {
 
 /**
  * 관리자 페이지 상단 'Gemini API 설정' 영역
- * - API 키는 이 브라우저의 localStorage 에만 저장됩니다.
+ * - API 키는 Netlify 서버 환경변수(GEMINI_API_KEY)에만 보관되며,
+ *   Netlify Functions(/.netlify/functions/gemini)를 통해서만 호출합니다.
  */
 export default function GeminiSettings() {
-  const inputId = useId()
-  const helpId = useId()
-  const [savedKey, setSavedKey] = useState(() => getGeminiApiKey())
-  const [apiKey, setApiKey] = useState(() => getGeminiApiKey())
-  const [showKey, setShowKey] = useState(false)
   const [testing, setTesting] = useState(false)
   const [status, setStatus] = useState<StatusState>(null)
-
-  const hasSavedKey = savedKey.length > 0
-
-  const handleSave = (e: FormEvent) => {
-    e.preventDefault()
-    try {
-      const next = saveGeminiApiKey(apiKey)
-      setSavedKey(next)
-      setApiKey(next)
-      setStatus({ tone: 'success', text: 'API 키를 이 브라우저에만 저장했습니다.' })
-    } catch (err) {
-      setStatus({ tone: 'error', text: err instanceof Error ? err.message : String(err) })
-    }
-  }
+  const [models, setModels] = useState<{ assistant: string; image: string }>({
+    assistant: GEMINI_MODELS.assistant,
+    image: GEMINI_MODELS.image,
+  })
+  const [hasLegacyKey, setHasLegacyKey] = useState(() => scanLocalStorageData().hasLegacyApiKey)
 
   const handleTest = async () => {
-    const target = apiKey.trim() || savedKey
-    if (!target) {
-      setStatus({ tone: 'error', text: '먼저 Gemini API 키를 입력해 주세요.' })
-      return
-    }
     setTesting(true)
-    setStatus({ tone: 'info', text: 'Gemini API 연결을 확인하고 있습니다…' })
-    const result = await testGeminiConnection(target)
+    setStatus({ tone: 'info', text: 'Netlify Functions 서버를 통해 Gemini API 연결을 확인하고 있습니다…' })
+    const result = await testGeminiServerConnection()
     setTesting(false)
-    if (result.ok && target !== savedKey) {
-      setStatus({
-        tone: 'success',
-        text: `${result.message} (브라우저에 남기려면 [저장]을 눌러 주세요.)`,
-      })
-      return
+    if (result.models) {
+      setModels(result.models)
     }
     setStatus({ tone: result.ok ? 'success' : 'error', text: result.message })
   }
 
-  const handleDelete = () => {
+  const handleRemoveLegacyKey = () => {
     try {
-      clearGeminiApiKey()
-      setSavedKey('')
-      setApiKey('')
-      setShowKey(false)
-      setStatus({ tone: 'info', text: '브라우저에 저장된 API 키를 삭제했습니다.' })
+      removeLegacyLocalApiKey()
+      setHasLegacyKey(false)
+      setStatus({ tone: 'info', text: '예전 브라우저 저장소에 남아 있던 Gemini API 키를 삭제했습니다.' })
     } catch (err) {
       setStatus({ tone: 'error', text: err instanceof Error ? err.message : String(err) })
     }
@@ -84,92 +55,64 @@ export default function GeminiSettings() {
     >
       <div className="flex flex-wrap items-center justify-between gap-2">
         <h2 id="gemini-settings-heading" className="text-lg font-extrabold text-slate-900">
-          Gemini API 설정
+          Gemini API 설정 (서버 보호 모드)
         </h2>
-        <span
-          className={`rounded-full px-3 py-1 text-xs font-bold ${
-            hasSavedKey ? 'bg-emerald-50 text-emerald-700 ring-1 ring-emerald-200' : 'bg-slate-100 text-slate-600'
-          }`}
-        >
-          {hasSavedKey ? '브라우저에 저장됨' : '저장된 키 없음'}
+        <span className="rounded-full bg-brand-50 px-3 py-1 text-xs font-bold text-brand-700 ring-1 ring-brand-200">
+          Netlify Functions · 서버 환경변수 사용
         </span>
       </div>
 
-      <p id={helpId} className="mt-2 text-sm leading-relaxed text-slate-600">
-        입력한 API 키는 현재 사용 중인 브라우저에만 저장되며, 사이트 코드나 Firestore에는 저장되지 않습니다.
+      <p className="mt-2 text-sm leading-relaxed text-slate-600">
+        Gemini API 키(<code className="rounded bg-slate-100 px-1">GEMINI_API_KEY</code>)는 Netlify 서버 환경변수에만
+        저장되며, GitHub 저장소나 브라우저(프런트엔드) 코드에는 노출되지 않습니다. 모든 호출은{' '}
+        <code className="rounded bg-slate-100 px-1">{GEMINI_FUNCTION_PATH}</code>를 거쳐 처리됩니다.
       </p>
 
       <div className="mt-3 flex flex-wrap gap-2 text-xs text-slate-700">
         <span className="rounded-lg bg-brand-50 px-2.5 py-1 font-medium ring-1 ring-brand-100">
-          조교 모델: <code className="font-semibold text-brand-900">{GEMINI_MODELS.assistant}</code>
+          조교 모델: <code className="font-semibold text-brand-900">{models.assistant}</code>
         </span>
         <span className="rounded-lg bg-accent-50 px-2.5 py-1 font-medium ring-1 ring-accent-100">
-          이미지 모델: <code className="font-semibold text-accent-700">{GEMINI_MODELS.image}</code>
+          이미지 모델: <code className="font-semibold text-accent-700">{models.image}</code>
         </span>
       </div>
 
-      <form onSubmit={handleSave} noValidate className="mt-4 space-y-3">
-        <div>
-          <label htmlFor={inputId} className="mb-1 block text-sm font-semibold text-slate-800">
-            Gemini API 키
-          </label>
-          <div className="flex flex-col gap-2 sm:flex-row">
-            <input
-              id={inputId}
-              type={showKey ? 'text' : 'password'}
-              value={apiKey}
-              onChange={(e) => setApiKey(e.target.value)}
-              aria-describedby={helpId}
-              placeholder="AIza..."
-              autoComplete="off"
-              spellCheck={false}
-              className="w-full rounded-xl border border-slate-300 bg-white px-3 py-2 text-base focus:border-accent-600"
-            />
-            <button
-              type="button"
-              onClick={() => setShowKey((prev) => !prev)}
-              aria-pressed={showKey}
-              className="shrink-0 rounded-xl bg-slate-100 px-4 py-2 text-sm font-semibold text-slate-700 hover:bg-slate-200"
-            >
-              {showKey ? '숨기기' : '보기'}
-            </button>
-          </div>
-        </div>
-
-        <div className="flex flex-wrap gap-2">
-          <button
-            type="submit"
-            disabled={testing}
-            className="bg-hero rounded-full px-5 py-2 text-sm font-bold text-white shadow-md shadow-accent-600/30 disabled:opacity-60"
-          >
-            저장
-          </button>
+      {hasLegacyKey && (
+        <div
+          role="alert"
+          className="mt-4 flex flex-col gap-3 rounded-xl bg-amber-50 p-3.5 text-sm text-amber-950 ring-1 ring-amber-200 sm:flex-row sm:items-center sm:justify-between"
+        >
+          <p>
+            예전 방식(브라우저 저장소)에 API 키가 아직 남아 있습니다. Netlify 환경변수에 키를 등록하셨다면 보안상
+            브라우저에 남은 키를 삭제하세요.
+          </p>
           <button
             type="button"
-            onClick={handleTest}
-            disabled={testing}
-            className="rounded-full bg-accent-50 px-5 py-2 text-sm font-bold text-accent-700 ring-1 ring-accent-200 hover:bg-accent-100 disabled:opacity-60"
+            onClick={handleRemoveLegacyKey}
+            className="shrink-0 self-start rounded-full bg-white px-4 py-1.5 text-xs font-bold text-amber-900 ring-1 ring-amber-300 hover:bg-amber-100 sm:self-auto"
           >
-            {testing ? '연결 테스트 중…' : '연결 테스트'}
-          </button>
-          <button
-            type="button"
-            onClick={handleDelete}
-            disabled={testing || (!hasSavedKey && !apiKey.trim())}
-            className="rounded-full bg-white px-5 py-2 text-sm font-bold text-red-700 ring-1 ring-red-200 hover:bg-red-50 disabled:opacity-50"
-          >
-            키 삭제
+            브라우저 기존 키 삭제
           </button>
         </div>
-      </form>
+      )}
 
-      <p
-        aria-live="polite"
-        role={status?.tone === 'error' ? 'alert' : undefined}
-        className={`mt-3 min-h-5 text-sm font-medium ${status ? statusToneClass[status.tone] : 'text-slate-600'}`}
-      >
-        {status?.text ?? ''}
-      </p>
+      <div className="mt-4 flex flex-wrap items-center gap-3">
+        <button
+          type="button"
+          onClick={handleTest}
+          disabled={testing}
+          className="bg-hero rounded-full px-5 py-2 text-sm font-bold text-white shadow-md shadow-accent-600/30 disabled:opacity-60"
+        >
+          {testing ? '연결 테스트 중…' : '서버 연결 테스트'}
+        </button>
+        <p
+          aria-live="polite"
+          role={status?.tone === 'error' ? 'alert' : undefined}
+          className={`text-sm font-medium ${status ? statusToneClass[status.tone] : 'text-slate-600'}`}
+        >
+          {status?.text ?? ''}
+        </p>
+      </div>
     </section>
   )
 }

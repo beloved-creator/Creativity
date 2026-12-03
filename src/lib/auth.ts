@@ -13,6 +13,9 @@ import {
   type User,
 } from 'firebase/auth'
 import { getFirebaseApp, useEmulator } from './firebase'
+import { checkMemberAccess } from '../services/dataService'
+
+export type UserRole = 'admin' | 'member' | 'guest'
 
 let auth: Auth | undefined
 
@@ -28,6 +31,24 @@ export const adminEmail = (import.meta.env.VITE_ADMIN_EMAIL ?? '').trim().toLowe
 
 export function isAdmin(user: User | null): boolean {
   return Boolean(user?.email && user.emailVerified && adminEmail && user.email.toLowerCase() === adminEmail)
+}
+
+/** 로그인한 사용자의 접근 권한(관리자 / 일반 회원 / 미등록)을 판별합니다. */
+export async function resolveUserRole(user: User | null): Promise<UserRole> {
+  if (!user?.email || !user.emailVerified) return 'guest'
+  if (isAdmin(user)) return 'admin'
+  try {
+    return (await checkMemberAccess(user.email)) ? 'member' : 'guest'
+  } catch {
+    return 'guest'
+  }
+}
+
+/** Netlify Functions 호출 시 서버 인증용 Firebase ID 토큰을 반환합니다. */
+export async function getCurrentIdToken(): Promise<string> {
+  const user = getAuthInstance().currentUser
+  if (!user) throw new Error('로그인이 필요합니다.')
+  return user.getIdToken()
 }
 
 export async function signInWithGoogle(): Promise<void> {
