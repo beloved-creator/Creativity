@@ -36,6 +36,7 @@ import type { NewsItem, Post, Profile, Project, Publication } from '../../types'
 import { formatDate, formatPeriod, projectStatusLabel } from '../../utils/format'
 import CollectionEditor from './CollectionEditor'
 import EntityForm from './EntityForm'
+import GeminiSettings from './GeminiSettings'
 import { newsFields, postFields, profileFields, projectFields, publicationFields, publicationTypeOptions, toFormValues } from './fields'
 
 const loadNews = () => getNews()
@@ -214,6 +215,7 @@ function Dashboard({ user }: { user: User }) {
           로그아웃
         </button>
       </div>
+      <GeminiSettings />
       <nav aria-label="관리 메뉴" className="-mx-4 mb-6 flex gap-2 overflow-x-auto px-4 pb-1 sm:mx-0 sm:flex-wrap sm:px-0">
         {tabs.map((t) => (
           <button
